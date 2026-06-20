@@ -45,13 +45,13 @@ def _cosine(v1: list[float], v2: list[float]) -> float:
 
 def route(query: str, skills: list[KBSkill]) -> list[tuple[KBSkill, float, list[str]]]:
     """
-    將問題的 embedding 與每個 KB Skill 的 top_concepts 比對。
+    將問題的 embedding 與每個 KB Skill 的 fingerprint_vector 比對。
+    fingerprint_vector 是該 KB 所有 concept 向量的平均值（已存在 registry）。
     回傳 [(skill, score, matched_concepts)] 依 score 降序，只保留超過門檻的。
     """
     if not skills:
         return []
 
-    # 將問題編碼為向量（簡化：直接對整個問題編碼）
     try:
         query_vec = _encode(query)
     except Exception as e:
@@ -60,22 +60,20 @@ def route(query: str, skills: list[KBSkill]) -> list[tuple[KBSkill, float, list[
 
     results: list[tuple[KBSkill, float, list[str]]] = []
     for skill in skills:
-        if not skill.top_concepts:
+        # 優先用 fingerprint_vector（embedding 比對）
+        if skill.fingerprint_vector:
+            score = _cosine(query_vec, skill.fingerprint_vector)
+            # 關鍵字比對找出匹配的 concept 名稱（供顯示）
+            matched = [
+                c.name for c in skill.top_concepts
+                if c.name.lower() in query.lower()
+            ]
+        elif skill.top_concepts:
+            # fallback：純關鍵字比對
+            matched = [c.name for c in skill.top_concepts if c.name.lower() in query.lower()]
+            score = len(matched) / max(len(skill.top_concepts), 1)
+        else:
             continue
-
-        best_per_concept: list[tuple[float, str]] = []
-        for concept in skill.top_concepts:
-            if concept.vector:
-                sim = _cosine(query_vec, concept.vector)
-            else:
-                # 降級：名稱關鍵字比對
-                sim = 0.3 if concept.name.lower() in query.lower() else 0.0
-            best_per_concept.append((sim, concept.name))
-
-        best_per_concept.sort(reverse=True)
-        top5 = best_per_concept[:5]
-        score = sum(s for s, _ in top5) / max(len(top5), 1)
-        matched = [n for s, n in top5 if s > 0.4]
 
         if score >= settings.kg_route_threshold:
             results.append((skill, round(score, 4), matched))

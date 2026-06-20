@@ -6,7 +6,6 @@ from pydantic import BaseModel
 class ConceptScore(BaseModel):
     name: str
     score: float
-    vector: list[float] = []
 
 
 class KBSkill(BaseModel):
@@ -24,6 +23,7 @@ class KBSkill(BaseModel):
 
     tags: list[str] = []
     top_concepts: list[ConceptScore] = []
+    fingerprint_vector: list[float] = []    # 所有 concept 向量的平均，供 embedding 路由
 
     entity_count: int = 0
     relation_count: int = 0
