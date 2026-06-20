@@ -37,6 +37,7 @@ _ALL_REL = (
 )
 
 _llm = None
+_concept_cache: dict[str, list[str]] = {}
 
 
 def _get_llm():
@@ -138,8 +139,8 @@ async def world_chat(req: dict):
             ]
             yield _sse({"kg_route": kg_route_info})
 
-            # ② 從選中的 KB 提取關鍵詞（簡化：以空格斷詞）
-            terms = [w for w in question.replace("，", " ").replace("？", " ").split() if len(w) > 1]
+            # ② LLM 提取查詢關鍵詞（與主專案 build_query_concepts 同邏輯）
+            terms = await _extract_terms(question)
             if not terms:
                 terms = [question[:20]]
 
@@ -201,6 +202,28 @@ async def world_chat(req: dict):
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+async def _extract_terms(question: str) -> list[str]:
+    """用 LLM 從問題提取 2-6 字的核心概念，作為 SVO 搜尋詞。"""
+    if question in _concept_cache:
+        return _concept_cache[question]
+
+    prompt = (
+        f"請從以下問題中，提取最多 {settings.concept_extraction_max} 個核心概念或關鍵詞。\n"
+        "每個概念用 2-6 個字表達，只回傳概念名稱，每行一個，不加序號或標點。\n\n"
+        f"問題：{question}"
+    )
+    try:
+        llm = _get_llm()
+        raw = await llm.generate(prompt)
+        terms = [line.strip() for line in raw.splitlines() if line.strip()][:settings.concept_extraction_max]
+        _concept_cache[question] = terms
+        logger.info(f"提取概念：{terms}")
+        return terms
+    except Exception as e:
+        logger.warning(f"概念提取失敗，fallback 到空格斷詞：{e}")
+        return [w for w in question.split() if len(w) > 1]
 
 
 def _build_prompt(
@@ -355,6 +378,14 @@ async def _stream_llm(prompt: str):
 
 
 class _OllamaLLM:
+    async def generate(self, prompt: str) -> str:
+        import aiohttp
+        payload = {"model": settings.ollama_llm_model, "prompt": prompt, "stream": False}
+        async with aiohttp.ClientSession() as sess:
+            async with sess.post(f"{settings.ollama_base_url}/api/generate", json=payload) as resp:
+                data = await resp.json()
+                return data.get("response", "")
+
     async def stream(self, prompt: str):
         import aiohttp
         payload = {"model": settings.ollama_llm_model, "prompt": prompt, "stream": True}
@@ -377,6 +408,18 @@ class _OpenAILLM:
     def __init__(self, client):
         self._client = client
 
+    async def generate(self, prompt: str) -> str:
+        import asyncio
+        loop = asyncio.get_event_loop()
+        resp = await loop.run_in_executor(
+            None,
+            lambda: self._client.chat.completions.create(
+                model=settings.openai_llm_model,
+                messages=[{"role": "user", "content": prompt}],
+            ),
+        )
+        return resp.choices[0].message.content or ""
+
     async def stream(self, prompt: str):
         import asyncio
         loop = asyncio.get_event_loop()
@@ -397,6 +440,19 @@ class _OpenAILLM:
 class _AnthropicLLM:
     def __init__(self, client):
         self._client = client
+
+    async def generate(self, prompt: str) -> str:
+        import asyncio
+        loop = asyncio.get_event_loop()
+        resp = await loop.run_in_executor(
+            None,
+            lambda: self._client.messages.create(
+                model=settings.anthropic_model,
+                max_tokens=512,
+                messages=[{"role": "user", "content": prompt}],
+            ),
+        )
+        return resp.content[0].text
 
     async def stream(self, prompt: str):
         import asyncio
