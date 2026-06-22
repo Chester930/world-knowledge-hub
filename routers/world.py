@@ -22,6 +22,7 @@ from services.routing_service import route
 from services.shard_query_service import (
     close_local_driver,
     get_doc_content,
+    get_entity_descriptions,
     get_local_driver,
     query_shard,
 )
@@ -37,7 +38,7 @@ _ALL_REL = (
 )
 
 _llm = None
-_concept_cache: dict[str, list[str]] = {}
+_concept_cache: dict[str, list[str]] = {}   # insertion-ordered; evicted FIFO when full
 
 
 def _get_llm():
@@ -169,7 +170,7 @@ async def world_chat(req: dict):
             if all_facts:
                 yield _sse({"svo_facts": all_facts})
 
-            # ④ 取得文件內容
+            # ④ 取得文件內容（Document 節點優先，fallback 到 Entity description）
             contexts: list[dict] = []
             sources: list[dict] = []
             for doc_id in all_doc_ids[:top_k]:
@@ -177,6 +178,21 @@ async def world_chat(req: dict):
                 if doc:
                     contexts.append(doc)
                     sources.append({"title": doc["title"], "source": "graph"})
+
+            # 若無 Document 節點，補充 Entity descriptions 作為背景上下文
+            if not contexts and routed:
+                desc_tasks = [
+                    get_entity_descriptions(skill, terms, max_results=top_k, max_chars=max_chars)
+                    for skill, _, _ in routed
+                ]
+                desc_batches = await asyncio.gather(*desc_tasks)
+                seen_titles: set[str] = set()
+                for batch in desc_batches:
+                    for d in batch:
+                        if d["title"] not in seen_titles:
+                            seen_titles.add(d["title"])
+                            contexts.append(d)
+                            sources.append({"title": d["title"], "source": "entity_desc"})
 
             yield _sse({"sources": sources})
 
@@ -221,6 +237,8 @@ async def _extract_terms(question: str) -> list[str]:
         llm = _get_llm()
         raw = await llm.generate(prompt)
         terms = [line.strip() for line in raw.splitlines() if line.strip()][:settings.concept_extraction_max]
+        if len(_concept_cache) >= settings.concept_cache_max:
+            _concept_cache.pop(next(iter(_concept_cache)))
         _concept_cache[question] = terms
         logger.info(f"提取概念：{terms}")
         return terms
@@ -446,7 +464,7 @@ class _AnthropicLLM:
 
     async def generate(self, prompt: str) -> str:
         import asyncio
-        loop = asyncio.get_event_loop()
+        loop = asyncio.get_running_loop()
         resp = await loop.run_in_executor(
             None,
             lambda: self._client.messages.create(
@@ -459,11 +477,28 @@ class _AnthropicLLM:
 
     async def stream(self, prompt: str):
         import asyncio
-        loop = asyncio.get_event_loop()
-        with self._client.messages.stream(
-            model=settings.anthropic_model,
-            max_tokens=2048,
-            messages=[{"role": "user", "content": prompt}],
-        ) as stream:
-            for text in stream.text_stream:
-                yield text
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue = asyncio.Queue()
+
+        def _sync_stream():
+            try:
+                with self._client.messages.stream(
+                    model=settings.anthropic_model,
+                    max_tokens=2048,
+                    messages=[{"role": "user", "content": prompt}],
+                ) as s:
+                    for text in s.text_stream:
+                        loop.call_soon_threadsafe(queue.put_nowait, text)
+            except Exception as exc:
+                loop.call_soon_threadsafe(queue.put_nowait, exc)
+            finally:
+                loop.call_soon_threadsafe(queue.put_nowait, None)
+
+        asyncio.ensure_future(loop.run_in_executor(None, _sync_stream))
+        while True:
+            item = await queue.get()
+            if item is None:
+                break
+            if isinstance(item, Exception):
+                raise item
+            yield item

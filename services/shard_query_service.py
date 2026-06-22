@@ -181,16 +181,66 @@ async def _query_local_with_driver(
 # ── 取得文件內容（從主資料庫）────────────────────────────────────────────────
 
 async def get_doc_content(doc_id: str, max_chars: int = 1500) -> dict | None:
-    """從主資料庫取得文件標題與內容（Document 節點存在主庫）。"""
+    """
+    取得文件內容。優先查 Document 節點；若不存在，嘗試以 doc_id 當作 Entity
+    名稱查 description 欄位作為替代文本（KB 尚無 Document 節點時的 fallback）。
+    """
     driver = get_local_driver()
     result = await driver.execute_query(
         "MATCH (d:Document {id: $id}) RETURN d.title AS title, d.content AS content",
         id=doc_id,
     )
-    if not result.records:
-        return None
-    rec = result.records[0]
-    return {
-        "title": rec["title"] or "",
-        "content": (rec["content"] or "")[:max_chars],
-    }
+    if result.records:
+        rec = result.records[0]
+        return {
+            "title": rec["title"] or "",
+            "content": (rec["content"] or "")[:max_chars],
+        }
+
+    # Fallback：以 doc_id 當 Entity 名稱，取 description 屬性
+    fb = await driver.execute_query(
+        "MATCH (e:Entity {name: $name}) WHERE e.description IS NOT NULL "
+        "RETURN e.name AS title, e.description AS content LIMIT 1",
+        name=doc_id,
+    )
+    if fb.records:
+        rec = fb.records[0]
+        return {
+            "title": rec["title"] or doc_id,
+            "content": (rec["content"] or "")[:max_chars],
+        }
+    return None
+
+
+async def get_entity_descriptions(
+    skill: KBSkill,
+    terms: list[str],
+    max_results: int = 5,
+    max_chars: int = 500,
+) -> list[dict]:
+    """
+    從 shard 查詢命中 term 的 Entity description，補充給 LLM 當文件背景。
+    Document 節點為空時的替代上下文。
+    """
+    driver = get_local_driver()
+    db = skill.db_name or None
+    terms_lower = [t.lower() for t in terms]
+    try:
+        result = await driver.execute_query(
+            "MATCH (e:Entity) "
+            "WHERE toLower(e.name) IN $terms AND e.description IS NOT NULL "
+            "RETURN e.name AS title, e.description AS content "
+            "LIMIT $lim",
+            terms=terms_lower, lim=max_results,
+            **({"database_": db} if db else {}),
+        )
+        return [
+            {
+                "title": rec["title"],
+                "content": (rec["content"] or "")[:max_chars],
+            }
+            for rec in result.records
+        ]
+    except Exception as e:
+        logger.warning(f"Entity description 查詢失敗 [{skill.name}]：{e}")
+        return []
