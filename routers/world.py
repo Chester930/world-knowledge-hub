@@ -205,13 +205,16 @@ async def world_chat(req: dict):
 
 
 async def _extract_terms(question: str) -> list[str]:
-    """用 LLM 從問題提取 2-6 字的核心概念，作為 SVO 搜尋詞。"""
+    """用 LLM 從問題提取核心概念，同時輸出中文與英文，以匹配多語言 DB entity。"""
     if question in _concept_cache:
         return _concept_cache[question]
 
     prompt = (
         f"請從以下問題中，提取最多 {settings.concept_extraction_max} 個核心概念或關鍵詞。\n"
-        "每個概念用 2-6 個字表達，只回傳概念名稱，每行一個，不加序號或標點。\n\n"
+        "規則：\n"
+        "1. 每個概念只輸出一個詞或短語，每行一個，不加序號或標點\n"
+        "2. 若概念有對應英文，同時輸出中文和英文版本（各佔一行）\n"
+        "3. 專有名詞（公司名、產品名、人名）保留原文\n\n"
         f"問題：{question}"
     )
     try:
