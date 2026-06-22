@@ -37,7 +37,8 @@ class Settings(BaseSettings):
     registry_url: str = ""
 
     # ── 查詢行為 ───────────────────────────────────────────────────────────────
-    kg_route_threshold: float = 0.05
+    kg_route_threshold: float = 0.20   # 絕對最低門檻，過濾明顯不相關的 KB
+    kg_route_ratio: float = 0.92       # 相對門檻：score 須 >= top_score * ratio
     max_kg_per_query: int = 3
     shard_timeout_seconds: float = 5.0
     concept_extraction_max: int = 8

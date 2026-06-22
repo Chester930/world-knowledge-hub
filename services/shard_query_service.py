@@ -75,26 +75,30 @@ async def _query_local(
     db = skill.db_name or None
     terms_lower = [t.lower() for t in terms]
 
-    # 1-hop SVO 事實查詢
+    # 1-hop SVO 事實查詢（WITH DISTINCT 保留 confidence 排序）
     cypher = f"""
     MATCH (s:Entity)-[r:{_ALL_REL}]->(o:Entity)
     WHERE toLower(s.name) IN $terms OR toLower(o.name) IN $terms
-    RETURN s.name AS subj, type(r) AS rel_type, r.verb AS verb,
-           o.name AS obj, r.source_doc_id AS doc_id
-    ORDER BY r.confidence DESC
+    WITH s.name AS subj, type(r) AS rel_type, r.verb AS verb,
+         o.name AS obj, r.source_doc_id AS doc_id,
+         coalesce(r.confidence, 0.0) AS conf
+    ORDER BY conf DESC
+    RETURN DISTINCT subj, rel_type, verb, obj, doc_id
     LIMIT $lim
     """
     if hops >= 2:
         cypher = f"""
         MATCH (seed:Entity)-[r1:{_ALL_REL}]->(mid:Entity)-[r2:{_ALL_REL}]->(leaf:Entity)
         WHERE toLower(seed.name) IN $terms
-        RETURN seed.name AS subj, type(r1) AS rel_type, r1.verb AS verb,
-               mid.name AS obj, r1.source_doc_id AS doc_id
+        WITH seed.name AS subj, type(r1) AS rel_type, r1.verb AS verb,
+             mid.name AS obj, r1.source_doc_id AS doc_id
+        RETURN DISTINCT subj, rel_type, verb, obj, doc_id
         UNION
         MATCH (s:Entity)-[r:{_ALL_REL}]->(o:Entity)
         WHERE toLower(s.name) IN $terms OR toLower(o.name) IN $terms
-        RETURN s.name AS subj, type(r) AS rel_type, r.verb AS verb,
-               o.name AS obj, r.source_doc_id AS doc_id
+        WITH s.name AS subj, type(r) AS rel_type, r.verb AS verb,
+             o.name AS obj, r.source_doc_id AS doc_id
+        RETURN DISTINCT subj, rel_type, verb, obj, doc_id
         LIMIT $lim
         """
 
@@ -103,11 +107,15 @@ async def _query_local(
         cypher, **kwargs, **({"database_": db} if db else {})
     )
 
+    seen: set[str] = set()
     facts: list[str] = []
     doc_ids: set[str] = set()
     for rec in result.records:
         verb = rec["verb"] or rec["rel_type"]
-        facts.append(f"[{rec['rel_type']}] {rec['subj']} {verb} {rec['obj']}")
+        fact = f"[{rec['rel_type']}] {rec['subj']} {verb} {rec['obj']}"
+        if fact not in seen:
+            seen.add(fact)
+            facts.append(fact)
         if rec["doc_id"]:
             doc_ids.add(str(rec["doc_id"]))
 
@@ -146,19 +154,25 @@ async def _query_local_with_driver(
     cypher = f"""
     MATCH (s:Entity)-[r:{_ALL_REL}]->(o:Entity)
     WHERE toLower(s.name) IN $terms OR toLower(o.name) IN $terms
-    RETURN s.name AS subj, type(r) AS rel_type, r.verb AS verb,
-           o.name AS obj, r.source_doc_id AS doc_id
-    ORDER BY r.confidence DESC
+    WITH s.name AS subj, type(r) AS rel_type, r.verb AS verb,
+         o.name AS obj, r.source_doc_id AS doc_id,
+         coalesce(r.confidence, 0.0) AS conf
+    ORDER BY conf DESC
+    RETURN DISTINCT subj, rel_type, verb, obj, doc_id
     LIMIT $lim
     """
     result = await driver.execute_query(
         cypher, terms=terms_lower, lim=limit,
         **({"database_": db} if db else {})
     )
+    seen: set[str] = set()
     facts, doc_ids = [], set()
     for rec in result.records:
         verb = rec["verb"] or rec["rel_type"]
-        facts.append(f"[{rec['rel_type']}] {rec['subj']} {verb} {rec['obj']}")
+        fact = f"[{rec['rel_type']}] {rec['subj']} {verb} {rec['obj']}"
+        if fact not in seen:
+            seen.add(fact)
+            facts.append(fact)
         if rec["doc_id"]:
             doc_ids.add(str(rec["doc_id"]))
     return facts, list(doc_ids)

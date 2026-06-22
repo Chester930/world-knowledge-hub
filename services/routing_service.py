@@ -46,8 +46,9 @@ def _cosine(v1: list[float], v2: list[float]) -> float:
 def route(query: str, skills: list[KBSkill]) -> list[tuple[KBSkill, float, list[str]]]:
     """
     將問題的 embedding 與每個 KB Skill 的 fingerprint_vector 比對。
-    fingerprint_vector 是該 KB 所有 concept 向量的平均值（已存在 registry）。
-    回傳 [(skill, score, matched_concepts)] 依 score 降序，只保留超過門檻的。
+    雙層過濾：
+      1. 絕對門檻 kg_route_threshold — 過濾明顯不相關的 KB
+      2. 相對門檻 kg_route_ratio — 只保留 score >= top_score * ratio 的 KB
     """
     if not skills:
         return []
@@ -58,27 +59,31 @@ def route(query: str, skills: list[KBSkill]) -> list[tuple[KBSkill, float, list[
         logger.warning(f"問題 embedding 失敗，fallback 到文字比對：{e}")
         return _text_route(query, skills)
 
-    results: list[tuple[KBSkill, float, list[str]]] = []
+    candidates: list[tuple[KBSkill, float, list[str]]] = []
     for skill in skills:
-        # 優先用 fingerprint_vector（embedding 比對）
         if skill.fingerprint_vector:
             score = _cosine(query_vec, skill.fingerprint_vector)
-            # 關鍵字比對找出匹配的 concept 名稱（供顯示）
             matched = [
                 c.name for c in skill.top_concepts
                 if c.name.lower() in query.lower()
             ]
         elif skill.top_concepts:
-            # fallback：純關鍵字比對
             matched = [c.name for c in skill.top_concepts if c.name.lower() in query.lower()]
             score = len(matched) / max(len(skill.top_concepts), 1)
         else:
             continue
 
         if score >= settings.kg_route_threshold:
-            results.append((skill, round(score, 4), matched))
+            candidates.append((skill, round(score, 4), matched))
 
-    results.sort(key=lambda x: x[1], reverse=True)
+    if not candidates:
+        return []
+
+    candidates.sort(key=lambda x: x[1], reverse=True)
+    top_score = candidates[0][1]
+    ratio_floor = top_score * settings.kg_route_ratio
+
+    results = [c for c in candidates if c[1] >= ratio_floor]
     return results[:settings.max_kg_per_query]
 
 
