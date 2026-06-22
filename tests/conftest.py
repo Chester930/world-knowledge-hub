@@ -1,7 +1,9 @@
 """
 共用 fixtures：
-- sample_skills  : 4 個帶有 fingerprint_vector 和 top_concepts 的 KBSkill
+- sample_skills  : 3 個帶有 fingerprint_vector 和 top_concepts 的 KBSkill
 - registry_json  : 最小合法 registry JSON 字串（2 個 KB）
+- client         : FastAPI TestClient
+- two_skill_registry : 含 2 個 KB 的 KBRegistry
 """
 import json
 import pytest
@@ -72,3 +74,20 @@ def minimal_registry_json(skill_palantir, skill_ai):
         skills=[skill_palantir, skill_ai],
     )
     return registry.model_dump_json()
+
+
+@pytest.fixture
+def two_skill_registry(skill_palantir, skill_ai):
+    return KBRegistry(
+        version="1.0",
+        updated_at="2026-01-01T00:00:00+00:00",
+        skills=[skill_palantir, skill_ai],
+    )
+
+
+@pytest.fixture
+def client():
+    from starlette.testclient import TestClient
+    from main import app
+    with TestClient(app, raise_server_exceptions=True) as c:
+        yield c

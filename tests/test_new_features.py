@@ -203,6 +203,95 @@ class TestEntityDescriptions:
         assert call_count[0] == 2  # Document 查詢 + Entity fallback 查詢
 
 
+# ─── ⑥ entity_alignment expand_terms ───────────────────────────────────────
+
+class TestExpandTerms:
+    def test_expands_chinese_to_english(self):
+        from services.entity_alignment import expand_terms
+        result = expand_terms(["人工智慧"])
+        result_lower = [r.lower() for r in result]
+        assert "人工智慧" in result
+        assert "ai" in result_lower or "artificial intelligence" in result_lower
+
+    def test_expands_english_to_chinese(self):
+        from services.entity_alignment import expand_terms
+        result = expand_terms(["automation"])
+        assert "automation" in result
+        assert "自動化" in result
+
+    def test_no_duplicates(self):
+        from services.entity_alignment import expand_terms
+        result = expand_terms(["ai", "人工智慧", "artificial intelligence"])
+        assert len(result) == len(set(r.lower() for r in result))
+
+    def test_unknown_term_passthrough(self):
+        from services.entity_alignment import expand_terms
+        result = expand_terms(["Palantir"])
+        assert result == ["Palantir"]
+
+    def test_max_expansion_respected(self):
+        from services.entity_alignment import expand_terms
+        result = expand_terms(["人工智慧"], max_expansion=1)
+        # 原詞 + 最多 1 個展開
+        assert len(result) <= 2
+
+    def test_get_synonym_group(self):
+        from services.entity_alignment import get_synonym_group
+        group = get_synonym_group("ai")
+        assert len(group) >= 2
+        assert any("人工智" in g for g in group)
+
+
+# ─── ⑦ /chat 使用 expand_terms ──────────────────────────────────────────────
+
+class TestChatExpandsTerms:
+    def _parse_sse(self, text):
+        import json
+        events = []
+        for line in text.splitlines():
+            if line.startswith("data: "):
+                try:
+                    events.append(json.loads(line[6:]))
+                except Exception:
+                    pass
+        return events
+
+    def test_chat_calls_expand_terms(self, client, two_skill_registry, monkeypatch):
+        ai_skill = two_skill_registry.skills[1]  # AIAutomation
+        monkeypatch.setattr("routers.world.get_all_skills", lambda: two_skill_registry.skills)
+        monkeypatch.setattr("routers.world.route", lambda q, skills: [
+            (ai_skill, 0.90, ["AI"])
+        ])
+
+        captured_terms = []
+
+        async def mock_extract(q):
+            return ["AI"]
+
+        monkeypatch.setattr("routers.world._extract_terms", mock_extract)
+
+        async def mock_query_shard(skill, terms, hops=1):
+            captured_terms.extend(terms)
+            return (["AI IS_A 技術"], [])
+
+        monkeypatch.setattr("routers.world.query_shard", mock_query_shard)
+        monkeypatch.setattr("routers.world.get_doc_content", __import__("unittest.mock", fromlist=["AsyncMock"]).AsyncMock(return_value=None))
+        monkeypatch.setattr("routers.world.get_entity_descriptions", __import__("unittest.mock", fromlist=["AsyncMock"]).AsyncMock(return_value=[]))
+
+        async def mock_stream(prompt):
+            yield "OK"
+
+        monkeypatch.setattr("routers.world._stream_llm", mock_stream)
+
+        client.post("/chat", json={"question": "AI 是什麼"})
+
+        # expand_terms("AI") 應展開出中文同義詞
+        expanded_lower = [t.lower() for t in captured_terms]
+        assert "ai" in expanded_lower
+        # 應該有至少一個額外展開詞
+        assert len(captured_terms) > 1
+
+
 # ─── ⑤ Pydantic ConfigDict — no deprecation warning ─────────────────────────
 
 class TestConfigNodeprecation:

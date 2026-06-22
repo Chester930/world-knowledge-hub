@@ -13,21 +13,7 @@ from main import app
 from models.kb_skill import KBRegistry, KBSkill, ConceptScore
 
 
-# ─── Fixtures ────────────────────────────────────────────────────────────────
-
-@pytest.fixture
-def two_skill_registry(skill_palantir, skill_ai):
-    return KBRegistry(
-        version="1.0",
-        updated_at="2026-01-01T00:00:00+00:00",
-        skills=[skill_palantir, skill_ai],
-    )
-
-
-@pytest.fixture
-def client():
-    with TestClient(app, raise_server_exceptions=True) as c:
-        yield c
+# ─── Fixtures (client, two_skill_registry defined in conftest.py) ────────────
 
 
 # ─── GET /health ─────────────────────────────────────────────────────────────

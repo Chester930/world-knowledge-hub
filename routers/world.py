@@ -140,10 +140,13 @@ async def world_chat(req: dict):
             ]
             yield _sse({"kg_route": kg_route_info})
 
-            # ② LLM 提取查詢關鍵詞（與主專案 build_query_concepts 同邏輯）
+            # ② LLM 提取查詢關鍵詞 + 中英文同義詞展開
             terms = await _extract_terms(question)
             if not terms:
                 terms = [question[:20]]
+            from services.entity_alignment import expand_terms
+            terms = expand_terms(terms)
+            logger.info(f"展開後 terms：{terms}")
 
             # ③ 並行查詢各 shard
             shard_tasks = [
